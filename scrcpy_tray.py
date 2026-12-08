@@ -66,8 +66,13 @@ SW_HIDE = 0
 SW_SHOW = 5
 SW_MAXIMIZE = 3
 SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
 
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 1
@@ -528,6 +533,8 @@ class ScrcpyTrayApp:
         self.saved_rect = None
         self.was_fullscreen = False
         self.was_maximized = False
+        self.cached_device_info = None
+        self.swap_lock = threading.Lock()
 
         self.res_index = 0
         self.vsync_enabled = False
@@ -696,7 +703,9 @@ class ScrcpyTrayApp:
             time.sleep(0.5)
         return False
 
-    def get_device_info(self):
+    def get_device_info(self, force_refresh=False):
+        if self.cached_device_info and not force_refresh:
+            return self.cached_device_info
         if not os.path.exists(ADB_PATH):
             return None
         try:
@@ -706,7 +715,7 @@ class ScrcpyTrayApp:
                 stderr=subprocess.DEVNULL,
                 stdin=subprocess.DEVNULL,
                 text=True,
-                timeout=4,
+                timeout=3,
             )
             w, h = 0, 0
             for line in out_size.splitlines():
@@ -723,10 +732,11 @@ class ScrcpyTrayApp:
                             w, h = int(m.group(1)), int(m.group(2))
                             break
             if w > 0 and h > 0:
-                return min(w, h), max(w, h)
+                self.cached_device_info = (min(w, h), max(w, h))
+                return self.cached_device_info
         except Exception:
             pass
-        return None
+        return self.cached_device_info
 
     def build_scrcpy_args(self, fullscreen=False, keep_exact_size=False):
         args = [SCRCPY_PATH]
@@ -907,6 +917,9 @@ class ScrcpyTrayApp:
             self.save_config()
             return
 
+        if not self.swap_lock.acquire(blocking=False):
+            return
+
         self.was_fullscreen = False
         self.was_maximized = False
 
@@ -930,40 +943,77 @@ class ScrcpyTrayApp:
         threading.Thread(target=self._hot_swap, daemon=True).start()
 
     def _hot_swap(self):
-        cmd = self.build_scrcpy_args(fullscreen=self.was_fullscreen, keep_exact_size=False)
-        print(f"[INFO] Применение параметров: {' '.join(cmd)}")
-        old_proc = self.process
-        new_proc = self._spawn_scrcpy(cmd)
-        self.process = new_proc
-        self.is_restarting = False
+        try:
+            cmd = self.build_scrcpy_args(fullscreen=self.was_fullscreen, keep_exact_size=False)
+            print(f"[INFO] Бесшовное применение: {' '.join(cmd)}")
 
-        threading.Thread(
-            target=self._watch_window_and_audio, args=(new_proc,), daemon=True
-        ).start()
+            old_proc = self.process
+            old_hwnd = self.find_scrcpy_window(old_proc.pid, include_hidden=True) if (old_proc and old_proc.poll() is None) else None
 
-        for _ in range(50):
-            time.sleep(0.05)
-            new_hwnd = self.find_scrcpy_window(new_proc.pid, include_hidden=True)
-            if new_hwnd:
+            new_proc = self._spawn_scrcpy(cmd)
+            self.process = new_proc
+
+            new_hwnd = None
+            for _ in range(120):
+                if new_proc.poll() is not None:
+                    break
+                new_hwnd = self.find_scrcpy_window(new_proc.pid, include_hidden=True)
+                if new_hwnd:
+                    rc = RECT()
+                    user32.GetClientRect(new_hwnd, ctypes.byref(rc))
+                    if (rc.right - rc.left) > 50 and (rc.bottom - rc.top) > 50:
+                        break
+                time.sleep(0.025)
+
+            if new_hwnd and new_proc.poll() is None:
                 if self.no_video:
                     user32.ShowWindow(new_hwnd, SW_HIDE)
                 elif self.was_fullscreen:
-                    # scrcpy уже запущен с --fullscreen, трогать SW_MAXIMIZE нельзя
+                    user32.SetWindowPos(new_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
                     user32.SetForegroundWindow(new_hwnd)
                 elif self.was_maximized:
                     user32.ShowWindow(new_hwnd, SW_MAXIMIZE)
+                    user32.SetForegroundWindow(new_hwnd)
                 elif self.saved_rect:
                     x, y, _, _ = self.saved_rect
                     user32.SetWindowPos(
-                        new_hwnd, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                        new_hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW
                     )
-                break
+                    user32.SetForegroundWindow(new_hwnd)
 
-        if not self.console_visible:
-            self.hide_console()
+                for _ in range(8):
+                    set_process_audio_volume(new_proc.pid, self.volume_percent)
+                    time.sleep(0.03)
 
-        if old_proc and old_proc.poll() is None:
-            old_proc.terminate()
+                if old_proc and old_proc.poll() is None:
+                    set_process_audio_volume(old_proc.pid, 0)
+                    set_process_audio_volume(new_proc.pid, self.volume_percent)
+
+                if not self.no_video and not self.was_fullscreen:
+                    user32.SetWindowPos(
+                        new_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+                    )
+
+                if old_hwnd:
+                    user32.ShowWindow(old_hwnd, SW_HIDE)
+                if old_proc and old_proc.poll() is None:
+                    old_proc.terminate()
+            else:
+                if old_proc and old_proc.poll() is None:
+                    old_proc.terminate()
+
+            self.is_restarting = False
+
+            threading.Thread(
+                target=self._watch_window_and_audio, args=(new_proc,), daemon=True
+            ).start()
+
+            if not self.console_visible:
+                self.hide_console()
+        finally:
+            self.is_restarting = False
+            if self.swap_lock.locked():
+                self.swap_lock.release()
 
         new_proc.wait()
         if self.process == new_proc and not self.is_restarting:
