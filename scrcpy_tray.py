@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import math
 
 ICON_BASE64 = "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"
 
@@ -27,6 +28,16 @@ shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
 ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+
+COLOR_SLIDERS = [
+    ("brightness", "Яркость", -50, 50, 0, "%"),
+    ("contrast", "Контрастность", 50, 150, 100, "%"),
+    ("saturation", "Насыщенность", 0, 200, 100, "%"),
+    ("gamma", "Гамма", 50, 150, 100, "%"),
+    ("hue", "Тон", -180, 180, 0, "°"),
+]
+
+ID_SETTINGS = 1005
 
 try:
     user32.SetProcessDPIAware()
@@ -520,6 +531,424 @@ class NativeVolumePopup:
             return 0
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
+try:
+    magnification = ctypes.WinDLL("Magnification", use_last_error=True)
+except Exception:
+    magnification = None
+
+class MAGCOLOREFFECT(ctypes.Structure):
+    _fields_ = [("transform", (ctypes.c_float * 5) * 5)]
+
+class ScreenColorManager:
+    def __init__(self):
+        self.initialized = False
+        self.current_effect = None
+        self.is_default = True
+        self.is_applied_now = False
+
+        if magnification:
+            try:
+                magnification.MagInitialize.restype = wintypes.BOOL
+                magnification.MagUninitialize.restype = wintypes.BOOL
+                magnification.MagSetFullscreenColorEffect.argtypes = [
+                    ctypes.POINTER(MAGCOLOREFFECT)
+                ]
+                magnification.MagSetFullscreenColorEffect.restype = wintypes.BOOL
+                if magnification.MagInitialize():
+                    self.initialized = True
+            except Exception:
+                pass
+
+    def _mat_mul(self, a, b):
+        res = [[0.0] * 5 for _ in range(5)]
+        for i in range(5):
+            for j in range(5):
+                s = 0.0
+                for k in range(5):
+                    s += a[i][k] * b[k][j]
+                res[i][j] = s
+        return res
+
+    def _build_identity(self):
+        eff = MAGCOLOREFFECT()
+        for i in range(5):
+            eff.transform[i][i] = ctypes.c_float(1.0)
+        return eff
+
+    def apply(self, brightness=0, contrast=100, saturation=100, gamma=100, hue=0):
+        if not self.initialized:
+            return
+
+        self.is_default = (
+            brightness == 0
+            and contrast == 100
+            and saturation == 100
+            and gamma == 100
+            and hue == 0
+        )
+
+        m = [
+            [1.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 1.0],
+        ]
+
+        if not self.is_default:
+            s = saturation / 100.0
+            rw, gw, bw = 0.2126, 0.7152, 0.0722
+            sr = (1.0 - s) * rw
+            sg = (1.0 - s) * gw
+            sb = (1.0 - s) * bw
+            sat_m = [
+                [sr + s, sr,     sr,     0.0, 0.0],
+                [sg,     sg + s, sg,     0.0, 0.0],
+                [sb,     sb,     sb + s, 0.0, 0.0],
+                [0.0,    0.0,    0.0,    1.0, 0.0],
+                [0.0,    0.0,    0.0,    0.0, 1.0],
+            ]
+            m = self._mat_mul(m, sat_m)
+
+            if hue != 0:
+                rad = math.radians(hue)
+                cos_v = math.cos(rad)
+                sin_v = math.sin(rad)
+                hue_m = [
+                    [
+                        rw + cos_v * (1.0 - rw) + sin_v * (-rw),
+                        rw + cos_v * (-rw) + sin_v * 0.143,
+                        rw + cos_v * (-rw) + sin_v * (-(1.0 - rw)),
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        gw + cos_v * (-gw) + sin_v * (-gw),
+                        gw + cos_v * (1.0 - gw) + sin_v * 0.140,
+                        gw + cos_v * (-gw) + sin_v * gw,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        bw + cos_v * (-bw) + sin_v * (1.0 - bw),
+                        bw + cos_v * (-bw) + sin_v * (-0.283),
+                        bw + cos_v * (1.0 - bw) + sin_v * bw,
+                        0.0,
+                        0.0,
+                    ],
+                    [0.0, 0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 0.0, 1.0],
+                ]
+                m = self._mat_mul(m, hue_m)
+
+            c = contrast / 100.0
+            g = gamma / 100.0
+            scale = c * g
+            b_off = (brightness / 100.0) + 0.5 * (1.0 - c) + 0.15 * (g - 1.0)
+
+            bc_m = [
+                [scale, 0.0,   0.0,   0.0, 0.0],
+                [0.0,   scale, 0.0,   0.0, 0.0],
+                [0.0,   0.0,   scale, 0.0, 0.0],
+                [0.0,   0.0,   0.0,   1.0, 0.0],
+                [b_off, b_off, b_off, 0.0, 1.0],
+            ]
+            m = self._mat_mul(m, bc_m)
+
+        effect = MAGCOLOREFFECT()
+        for r in range(5):
+            for col in range(5):
+                effect.transform[r][col] = ctypes.c_float(m[r][col])
+
+        self.current_effect = effect
+        if self.is_applied_now:
+            magnification.MagSetFullscreenColorEffect(ctypes.byref(self.current_effect))
+
+    def update(self, app):
+        if not self.initialized:
+            return
+
+        should_apply = False
+        if not self.is_default and not app.no_video:
+            fg_hwnd = user32.GetForegroundWindow()
+            if fg_hwnd:
+                # Активно либо само окно scrcpy, либо окно настроек этого приложения
+                if app.settings_popup.hwnd and fg_hwnd == app.settings_popup.hwnd:
+                    should_apply = True
+                elif app.process and app.process.poll() is None:
+                    fg_pid = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(fg_pid))
+                    if fg_pid.value == app.process.pid:
+                        should_apply = True
+
+        if should_apply and not self.is_applied_now and self.current_effect:
+            magnification.MagSetFullscreenColorEffect(ctypes.byref(self.current_effect))
+            self.is_applied_now = True
+        elif not should_apply and self.is_applied_now:
+            ident = self._build_identity()
+            magnification.MagSetFullscreenColorEffect(ctypes.byref(ident))
+            self.is_applied_now = False
+
+    def cleanup(self):
+        if self.initialized:
+            ident = self._build_identity()
+            try:
+                magnification.MagSetFullscreenColorEffect(ctypes.byref(ident))
+                magnification.MagUninitialize()
+            except Exception:
+                pass
+            self.initialized = False
+
+class NativeSettingsPopup:
+    def __init__(self, app):
+        self.app = app
+        self.hwnd = None
+        self.registered = False
+        self.active_slider = -1
+        self.class_name = "ScrcpySettingsPopupWnd"
+        self.wnd_proc_cb = WNDPROCTYPE(self.wnd_proc)
+        self.font = gdi32.CreateFontW(
+            -14, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI"
+        )
+        self.title_font = gdi32.CreateFontW(
+            -15, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI"
+        )
+        self.width = 290
+        self.row_h = 54
+        self.top_pad = 44
+        self.bottom_pad = 48
+        self.height = self.top_pad + len(COLOR_SLIDERS) * self.row_h + self.bottom_pad
+
+    def _register(self, hinst):
+        if self.registered:
+            return
+        wc = WNDCLASS()
+        wc.style = 0x0002 | 0x0001
+        wc.lpfnWndProc = self.wnd_proc_cb
+        wc.hInstance = hinst
+        wc.hCursor = user32.LoadCursorW(None, 32512)
+        wc.lpszClassName = self.class_name
+        user32.RegisterClassW(ctypes.byref(wc))
+        self.registered = True
+
+    def show(self):
+        if self.hwnd and user32.IsWindow(self.hwnd):
+            user32.SetForegroundWindow(self.hwnd)
+            return
+
+        hinst = kernel32.GetModuleHandleW(None)
+        self._register(hinst)
+        self.active_slider = -1
+
+        pt = POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        x = max(10, min(pt.x - self.width // 2, MON_W - self.width - 10))
+        y = max(10, min(pt.y - self.height - 18, MON_H - self.height - 45))
+
+        self.hwnd = user32.CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            self.class_name,
+            "Настройки изображения",
+            WS_POPUP | WS_VISIBLE,
+            x,
+            y,
+            self.width,
+            self.height,
+            self.app.hwnd,
+            None,
+            hinst,
+            None,
+        )
+
+        try:
+            dwmapi = ctypes.WinDLL("dwmapi")
+            pref = ctypes.c_int(2)
+            dwmapi.DwmSetWindowAttribute(
+                self.hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref)
+            )
+        except Exception:
+            pass
+
+        user32.SetForegroundWindow(self.hwnd)
+        user32.InvalidateRect(self.hwnd, None, False)
+
+    def _get_reset_btn_rect(self):
+        btn_w = 110
+        btn_h = 28
+        bx = (self.width - btn_w) // 2
+        by = self.height - 38
+        return (bx, by, bx + btn_w, by + btn_h)
+
+    def _slider_index_from_y(self, my):
+        for idx in range(len(COLOR_SLIDERS)):
+            row_top = self.top_pad + idx * self.row_h
+            row_bot = row_top + self.row_h
+            if row_top <= my <= row_bot:
+                return idx
+        return -1
+
+    def _update_slider_from_x(self, idx, mx):
+        if idx < 0 or idx >= len(COLOR_SLIDERS):
+            return
+        key, _, min_v, max_v, _, _ = COLOR_SLIDERS[idx]
+        pad = 22
+        track_w = self.width - pad * 2
+        rel = max(0.0, min(1.0, (mx - pad) / float(track_w)))
+        val = int(round(min_v + rel * (max_v - min_v)))
+        self.app.color_settings[key] = val
+        self.app.apply_color_settings()
+
+    def _paint(self, hwnd):
+        ps = PAINTSTRUCT()
+        hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
+
+        rc = RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rc))
+        w, h = rc.right, rc.bottom
+
+        mem_dc = gdi32.CreateCompatibleDC(hdc)
+        mem_bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+        old_bmp = gdi32.SelectObject(mem_dc, mem_bmp)
+
+        bg_col = 0x00242424
+        border_col = 0x003D3D3D
+        text_col = 0x00FFFFFF
+        subtext_col = 0x00BBBBBB
+        track_bg = 0x00454545
+        accent_col = 0x00D47800
+        btn_bg = 0x00333333
+
+        bg_brush = gdi32.CreateSolidBrush(bg_col)
+        user32.FillRect(mem_dc, ctypes.byref(rc), bg_brush)
+        gdi32.DeleteObject(bg_brush)
+
+        border_brush = gdi32.CreateSolidBrush(border_col)
+        user32.FrameRect(mem_dc, ctypes.byref(rc), border_brush)
+        gdi32.DeleteObject(border_brush)
+
+        gdi32.SetBkMode(mem_dc, 1)
+        gdi32.SetTextColor(mem_dc, text_col)
+        old_font = gdi32.SelectObject(mem_dc, self.title_font)
+        title_rc = RECT(0, 12, w, 34)
+        user32.DrawTextW(
+            mem_dc, "Настройки изображения", -1, ctypes.byref(title_rc), 0x00000001
+        )
+
+        gdi32.SelectObject(mem_dc, self.font)
+        pad = 22
+        track_w = w - pad * 2
+        null_pen = gdi32.GetStockObject(8)
+        old_pen = gdi32.SelectObject(mem_dc, null_pen)
+
+        for idx, (key, label, min_v, max_v, def_v, unit) in enumerate(COLOR_SLIDERS):
+            val = self.app.color_settings.get(key, def_v)
+            row_y = self.top_pad + idx * self.row_h
+
+            gdi32.SetTextColor(mem_dc, subtext_col)
+            lbl_rc = RECT(pad, row_y + 2, w - pad, row_y + 22)
+            user32.DrawTextW(mem_dc, label, -1, ctypes.byref(lbl_rc), 0x00000000)
+
+            gdi32.SetTextColor(mem_dc, text_col)
+            prefix = "+" if (min_v < 0 and val > 0) else ""
+            val_str = f"{prefix}{val}{unit}"
+            val_rc = RECT(pad, row_y + 2, w - pad, row_y + 22)
+            user32.DrawTextW(mem_dc, val_str, -1, ctypes.byref(val_rc), 0x00000002)
+
+            track_y = row_y + 34
+            ratio = (val - min_v) / float(max_v - min_v)
+            fill_w = int(round(track_w * max(0.0, min(1.0, ratio))))
+
+            tr_brush = gdi32.CreateSolidBrush(track_bg)
+            old_br = gdi32.SelectObject(mem_dc, tr_brush)
+            gdi32.RoundRect(mem_dc, pad, track_y - 2, pad + track_w, track_y + 2, 4, 4)
+            gdi32.SelectObject(mem_dc, old_br)
+            gdi32.DeleteObject(tr_brush)
+
+            if fill_w > 0:
+                ac_brush = gdi32.CreateSolidBrush(accent_col)
+                old_br = gdi32.SelectObject(mem_dc, ac_brush)
+                gdi32.RoundRect(mem_dc, pad, track_y - 2, pad + fill_w, track_y + 2, 4, 4)
+                gdi32.SelectObject(mem_dc, old_br)
+                gdi32.DeleteObject(ac_brush)
+
+            knob_x = pad + fill_w
+            knob_r = 6
+            knob_brush = gdi32.CreateSolidBrush(accent_col)
+            old_br = gdi32.SelectObject(mem_dc, knob_brush)
+            gdi32.Ellipse(
+                mem_dc, knob_x - knob_r, track_y - knob_r, knob_x + knob_r, track_y + knob_r
+            )
+            gdi32.SelectObject(mem_dc, old_br)
+            gdi32.DeleteObject(knob_brush)
+
+        bx1, by1, bx2, by2 = self._get_reset_btn_rect()
+        btn_brush = gdi32.CreateSolidBrush(btn_bg)
+        old_br = gdi32.SelectObject(mem_dc, btn_brush)
+        gdi32.RoundRect(mem_dc, bx1, by1, bx2, by2, 6, 6)
+        gdi32.SelectObject(mem_dc, old_br)
+        gdi32.DeleteObject(btn_brush)
+
+        gdi32.SetTextColor(mem_dc, text_col)
+        btn_rc = RECT(bx1, by1, bx2, by2)
+        user32.DrawTextW(
+            mem_dc, "Сбросить", -1, ctypes.byref(btn_rc), 0x00000001 | 0x00000004 | 0x00000020
+        )
+
+        gdi32.SelectObject(mem_dc, old_pen)
+        gdi32.SelectObject(mem_dc, old_font)
+
+        gdi32.BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, 0x00CC0020)
+        gdi32.SelectObject(mem_dc, old_bmp)
+        gdi32.DeleteObject(mem_bmp)
+        gdi32.DeleteDC(mem_dc)
+
+        user32.EndPaint(hwnd, ctypes.byref(ps))
+
+    def wnd_proc(self, hwnd, msg, wparam, lparam):
+        if msg == 0x000F:
+            self._paint(hwnd)
+            return 0
+        elif msg == 0x0014:
+            return 1
+        elif msg == 0x0201:
+            mx = ctypes.c_short(lparam & 0xFFFF).value
+            my = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+
+            bx1, by1, bx2, by2 = self._get_reset_btn_rect()
+            if bx1 <= mx <= bx2 and by1 <= my <= by2:
+                self.app.reset_color_settings()
+                user32.InvalidateRect(hwnd, None, False)
+                return 0
+
+            idx = self._slider_index_from_y(my)
+            if idx != -1:
+                self.active_slider = idx
+                user32.SetCapture(hwnd)
+                self._update_slider_from_x(idx, mx)
+                user32.InvalidateRect(hwnd, None, False)
+            return 0
+        elif msg == 0x0200:
+            if self.active_slider != -1:
+                mx = ctypes.c_short(lparam & 0xFFFF).value
+                self._update_slider_from_x(self.active_slider, mx)
+                user32.InvalidateRect(hwnd, None, False)
+            return 0
+        elif msg == 0x0202:
+            if self.active_slider != -1:
+                self.active_slider = -1
+                user32.ReleaseCapture()
+            return 0
+        elif msg == WM_ACTIVATE:
+            if (wparam & 0xFFFF) == WA_INACTIVE:
+                self.app.save_config()
+                user32.DestroyWindow(hwnd)
+                self.hwnd = None
+            return 0
+        elif msg == WM_DESTROY:
+            self.hwnd = None
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
 class ScrcpyTrayApp:
     def __init__(self):
         self.process = None
@@ -542,13 +971,39 @@ class ScrcpyTrayApp:
         self.volume_percent = 100
         self.vol_popup = NativeVolumePopup(self)
 
+        self.color_settings = {
+            "brightness": 0,
+            "contrast": 100,
+            "saturation": 100,
+            "gamma": 100,
+            "hue": 0,
+        }
+        self.color_mgr = ScreenColorManager()
+        self.settings_popup = NativeSettingsPopup(self)
+
         self.load_or_create_config()
+        self.apply_color_settings()
 
         if self.console_hwnd:
             sys_menu = user32.GetSystemMenu(self.console_hwnd, False)
             if sys_menu:
                 user32.DeleteMenu(sys_menu, SC_CLOSE, MF_BYCOMMAND)
             self.hide_console()
+
+    def apply_color_settings(self):
+        self.color_mgr.apply(
+            brightness=self.color_settings.get("brightness", 0),
+            contrast=self.color_settings.get("contrast", 100),
+            saturation=self.color_settings.get("saturation", 100),
+            gamma=self.color_settings.get("gamma", 100),
+            hue=self.color_settings.get("hue", 0),
+        )
+
+    def reset_color_settings(self):
+        for key, _, _, _, def_v, _ in COLOR_SLIDERS:
+            self.color_settings[key] = def_v
+        self.apply_color_settings()
+        self.save_config()
 
     def _clamp_rect_to_screen(self, rect_tuple):
         if not rect_tuple:
@@ -577,6 +1032,12 @@ class ScrcpyTrayApp:
                     vol = int(data.get("volume", 100))
                     self.volume_percent = max(0, min(100, vol))
                     rect = data.get("window_rect")
+                    saved_colors = data.get("color_settings")
+                    if isinstance(saved_colors, dict):
+                        for key, _, min_v, max_v, def_v, _ in COLOR_SLIDERS:
+                            val = int(saved_colors.get(key, def_v))
+                            self.color_settings[key] = max(min_v, min(max_v, val))
+
                     if isinstance(rect, list) and len(rect) == 4:
                         x, y, w, h = [int(v) for v in rect]
                         if w > 100 and h > 100:
@@ -596,6 +1057,7 @@ class ScrcpyTrayApp:
             payload = {
                 "resolution": key,
                 "vsync": self.vsync_enabled,
+                "color_settings": self.color_settings,
                 "no_video": self.no_video,
                 "volume": self.volume_percent,
                 "window_rect": list(self.saved_rect) if self.saved_rect else None,
@@ -1038,6 +1500,7 @@ class ScrcpyTrayApp:
 
     def exit_app(self):
         self.save_config()
+        self.color_mgr.cleanup()
         if self.nid:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
         if self.process and self.process.poll() is None:
@@ -1078,6 +1541,8 @@ class ScrcpyTrayApp:
         vsync_flags = MF_STRING | (MF_CHECKED if self.vsync_enabled else MF_UNCHECKED)
         user32.AppendMenuW(menu, vsync_flags, ID_TOGGLE_VSYNC, "V-Sync")
 
+        user32.AppendMenuW(menu, MF_STRING, ID_SETTINGS, "Настройки")
+
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
 
         console_label = "Скрыть консоль" if self.console_visible else "Показать консоль"
@@ -1109,6 +1574,9 @@ class ScrcpyTrayApp:
             elif event == WM_LBUTTONDBLCLK:
                 self.toggle_console()
             return 0
+        elif msg == 0x0113:
+            self.color_mgr.update(self)
+            return 0
         elif msg == WM_COMMAND:
             cmd_id = wparam & 0xFFFF
             if cmd_id == ID_TOGGLE_NO_VIDEO:
@@ -1118,6 +1586,8 @@ class ScrcpyTrayApp:
             elif cmd_id == ID_TOGGLE_VSYNC:
                 self.vsync_enabled = not self.vsync_enabled
                 self.restart_scrcpy()
+            elif cmd_id == ID_SETTINGS:
+                self.settings_popup.show()
             elif cmd_id == ID_EXIT:
                 self.exit_app()
             elif ID_RES_BASE <= cmd_id < ID_RES_BASE + len(ASPECT_RATIOS):
@@ -1166,6 +1636,7 @@ class ScrcpyTrayApp:
         self.hwnd = user32.CreateWindowExW(
             0, class_name, "ScrcpyTray", 0, 0, 0, 0, 0, None, None, hinst, None
         )
+        user32.SetTimer(self.hwnd, 1, 16, None)
 
         hicon = create_hicon_from_png_base64(ICON_BASE64)
         self.nid = NOTIFYICONDATA()
