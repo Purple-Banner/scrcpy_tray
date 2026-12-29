@@ -949,15 +949,192 @@ class NativeSettingsPopup:
             return 0
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
+WH_KEYBOARD_LL = 13
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("vkCode", wintypes.DWORD),
+        ("scanCode", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+user32.SetWindowsHookExW.restype = wintypes.HHOOK
+user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, WPARAM, LPARAM]
+user32.CallNextHookEx.restype = LRESULT
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.GetKeyboardLayout.restype = wintypes.HKL
+user32.ToUnicodeEx.argtypes = [
+    wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_ubyte),
+    wintypes.LPWSTR, ctypes.c_int, wintypes.UINT, wintypes.HKL
+]
+user32.ToUnicodeEx.restype = ctypes.c_int
+
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+
+class KeyboardLayoutHelper:
+    def __init__(self, app):
+        self.app = app
+        self.hook = None
+        self.hook_proc = HOOKPROC(self._low_level_proc)
+        self._lock = threading.Lock()
+        self._saved_clipboard = None
+        self._has_saved = False
+        self._restore_timer = None
+
+    def start(self):
+        threading.Thread(target=self._hook_thread, daemon=True).start()
+
+    def _hook_thread(self):
+        self.hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self.hook_proc, None, 0)
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def _is_scrcpy_active(self):
+        if not self.app.process or self.app.process.poll() is not None:
+            return False
+        fg_hwnd = user32.GetForegroundWindow()
+        if not fg_hwnd:
+            return False
+        fg_pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(fg_pid))
+        return fg_pid.value == self.app.process.pid
+
+    def _get_unicode_char(self, vk_code, scan_code):
+        fg_hwnd = user32.GetForegroundWindow()
+        thread_id = user32.GetWindowThreadProcessId(fg_hwnd, None)
+        hkl = user32.GetKeyboardLayout(thread_id)
+
+        state = (ctypes.c_ubyte * 256)()
+        for vk in (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5):
+            if user32.GetAsyncKeyState(vk) & 0x8000:
+                state[vk] = 0x80
+        if user32.GetKeyState(0x14) & 0x0001:
+            state[0x14] = 0x01
+
+        buf = ctypes.create_unicode_buffer(8)
+        res = user32.ToUnicodeEx(vk_code, scan_code, state, buf, len(buf), 0, hkl)
+        if res == 1:
+            return buf.value
+        return None
+
+    def _read_clipboard_text(self):
+        CF_UNICODETEXT = 13
+        text = None
+        if user32.OpenClipboard(None):
+            h_data = user32.GetClipboardData(CF_UNICODETEXT)
+            if h_data:
+                ptr = kernel32.GlobalLock(h_data)
+                if ptr:
+                    text = ctypes.wstring_at(ptr)
+                    kernel32.GlobalUnlock(h_data)
+            user32.CloseClipboard()
+        return text
+
+    def _write_clipboard_text(self, text):
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        data = (text + "\x00").encode("utf-16le")
+        h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if h_mem:
+            ptr = kernel32.GlobalLock(h_mem)
+            if ptr:
+                ctypes.memmove(ptr, data, len(data))
+                kernel32.GlobalUnlock(h_mem)
+                if user32.OpenClipboard(None):
+                    user32.EmptyClipboard()
+                    user32.SetClipboardData(CF_UNICODETEXT, h_mem)
+                    user32.CloseClipboard()
+
+    def _restore_clipboard(self):
+        with self._lock:
+            if self._has_saved:
+                if self._saved_clipboard is not None:
+                    self._write_clipboard_text(self._saved_clipboard)
+                elif user32.OpenClipboard(None):
+                    user32.EmptyClipboard()
+                    user32.CloseClipboard()
+                self._saved_clipboard = None
+                self._has_saved = False
+
+    def _send_unicode_clean(self, char_str):
+        with self._lock:
+            # Сбрасываем таймер восстановления, пока пользователь продолжает печатать
+            if self._restore_timer:
+                self._restore_timer.cancel()
+
+            # Сохраняем исходный буфер только перед первой буквой в серии ввода
+            if not self._has_saved:
+                self._saved_clipboard = self._read_clipboard_text()
+                self._has_saved = True
+
+            self._write_clipboard_text(char_str)
+            time.sleep(0.045)
+
+            shift_held = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
+            if shift_held:
+                user32.keybd_event(0x10, 0x2A, 0x0002, 0)
+
+            # Встроенная вставка scrcpy: Left Alt + V (не вызывает горячие клавиши в YouTube)
+            user32.keybd_event(0xA4, 0x38, 0, 0)
+            user32.keybd_event(0x56, 0x2F, 0, 0)
+            time.sleep(0.015)
+            user32.keybd_event(0x56, 0x2F, 0x0002, 0)
+            user32.keybd_event(0xA4, 0x38, 0x0002, 0)
+
+            if shift_held:
+                user32.keybd_event(0x10, 0x2A, 0, 0)
+
+            # Через 0.4 сек после остановки печати возвращаем исходный буфер обмена
+            self._restore_timer = threading.Timer(0.4, self._restore_clipboard)
+            self._restore_timer.daemon = True
+            self._restore_timer.start()
+
+    def _low_level_proc(self, nCode, wParam, lParam):
+        if nCode >= 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
+            kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+            if not (kb.flags & 0x10) and not (user32.GetAsyncKeyState(0x11) & 0x8000) and not (user32.GetAsyncKeyState(0x12) & 0x8000):
+                if self._is_scrcpy_active():
+                    ch = self._get_unicode_char(kb.vkCode, kb.scanCode)
+                    if ch and ord(ch[0]) > 127:
+                        threading.Thread(
+                            target=self._send_unicode_clean,
+                            args=(ch,),
+                            daemon=True,
+                        ).start()
+                        return 1
+        return user32.CallNextHookEx(self.hook, nCode, wParam, lParam)
+
 class ScrcpyTrayApp:
     def __init__(self):
         self.process = None
         self.console_visible = False
+        self.user_console_visible = False
+        self.auto_console_shown = False
         self.is_restarting = False
         self.needs_restart_on_show = False
         self.console_hwnd = kernel32.GetConsoleWindow()
         self.hwnd = None
         self.nid = None
+
+        self.kb_helper = KeyboardLayoutHelper(self)
+        self.kb_helper.start()
 
         self.saved_rect = None
         self.was_fullscreen = False
@@ -988,7 +1165,10 @@ class ScrcpyTrayApp:
             sys_menu = user32.GetSystemMenu(self.console_hwnd, False)
             if sys_menu:
                 user32.DeleteMenu(sys_menu, SC_CLOSE, MF_BYCOMMAND)
-            self.hide_console()
+            if self.user_console_visible:
+                self.show_console(by_user=True)
+            else:
+                self.hide_console(by_user=False)
 
     def apply_color_settings(self):
         self.color_mgr.apply(
@@ -1029,6 +1209,7 @@ class ScrcpyTrayApp:
                             break
                     self.vsync_enabled = bool(data.get("vsync", False))
                     self.no_video = bool(data.get("no_video", False))
+                    self.user_console_visible = bool(data.get("console_visible", False))
                     vol = int(data.get("volume", 100))
                     self.volume_percent = max(0, min(100, vol))
                     rect = data.get("window_rect")
@@ -1059,6 +1240,7 @@ class ScrcpyTrayApp:
                 "vsync": self.vsync_enabled,
                 "color_settings": self.color_settings,
                 "no_video": self.no_video,
+                "console_visible": self.user_console_visible,
                 "volume": self.volume_percent,
                 "window_rect": list(self.saved_rect) if self.saved_rect else None,
             }
@@ -1336,10 +1518,13 @@ class ScrcpyTrayApp:
             print(f"[ОШИБКА] Файл {SCRCPY_PATH} не найден!", flush=True)
             if self.console_hwnd:
                 user32.GetSystemMenu(self.console_hwnd, True)
-            self.show_console()
+            self.show_console(by_user=False)
             return
 
-        self.ensure_adb_ready()
+        if not self.ensure_adb_ready():
+            if not self.user_console_visible:
+                self.auto_console_shown = True
+                self.show_console(by_user=False)
 
         for attempt in range(3):
             cmd = self.build_scrcpy_args(keep_exact_size=True)
@@ -1353,9 +1538,14 @@ class ScrcpyTrayApp:
                 target=self._watch_window_and_audio, args=(proc,), daemon=True
             ).start()
 
-            time.sleep(0.15)
-            if not self.console_visible:
-                self.hide_console()
+            def _check_connected(p):
+                time.sleep(2.5)
+                if p.poll() is None and self.process == p and not self.is_restarting:
+                    if self.auto_console_shown and not self.user_console_visible:
+                        self.auto_console_shown = False
+                        self.hide_console(by_user=False)
+
+            threading.Thread(target=_check_connected, args=(proc,), daemon=True).start()
 
             proc.wait()
             elapsed = time.time() - start_t
@@ -1364,6 +1554,9 @@ class ScrcpyTrayApp:
                 return
 
             if elapsed < 2.5 and attempt < 2:
+                if not self.user_console_visible:
+                    self.auto_console_shown = True
+                    self.show_console(by_user=False)
                 time.sleep(1.5)
                 self.ensure_adb_ready()
                 continue
@@ -1470,8 +1663,8 @@ class ScrcpyTrayApp:
                 target=self._watch_window_and_audio, args=(new_proc,), daemon=True
             ).start()
 
-            if not self.console_visible:
-                self.hide_console()
+            if not self.user_console_visible and not self.auto_console_shown:
+                self.hide_console(by_user=False)
         finally:
             self.is_restarting = False
             if self.swap_lock.locked():
@@ -1483,17 +1676,25 @@ class ScrcpyTrayApp:
 
     def toggle_console(self):
         if self.console_visible:
-            self.hide_console()
+            self.hide_console(by_user=True)
         else:
-            self.show_console()
+            self.show_console(by_user=True)
 
-    def show_console(self):
+    def show_console(self, by_user=False):
+        if by_user:
+            self.user_console_visible = True
+            self.auto_console_shown = False
+            self.save_config()
         if self.console_hwnd:
             user32.ShowWindow(self.console_hwnd, SW_SHOW)
             user32.SetForegroundWindow(self.console_hwnd)
             self.console_visible = True
 
-    def hide_console(self):
+    def hide_console(self, by_user=False):
+        if by_user:
+            self.user_console_visible = False
+            self.auto_console_shown = False
+            self.save_config()
         if self.console_hwnd:
             user32.ShowWindow(self.console_hwnd, SW_HIDE)
             self.console_visible = False
@@ -1505,6 +1706,12 @@ class ScrcpyTrayApp:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
         if self.process and self.process.poll() is None:
             self.process.terminate()
+        if hasattr(self, "kb_helper") and self.kb_helper._shell_proc:
+            try:
+                self.kb_helper._shell_proc.terminate()
+            except Exception:
+                pass
+
         os._exit(0)
 
     def _apply_menu_bg(self, hmenu, bg_brush):
