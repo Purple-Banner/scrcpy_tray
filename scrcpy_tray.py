@@ -992,9 +992,9 @@ class KeyboardLayoutHelper:
         self.hook = None
         self.hook_proc = HOOKPROC(self._low_level_proc)
         self._lock = threading.Lock()
-        self._saved_clipboard = None
-        self._has_saved = False
-        self._restore_timer = None
+        self._text_buffer = []
+        self._flush_timer = None
+        self._delay = 1.0
 
     def start(self):
         threading.Thread(target=self._hook_thread, daemon=True).start()
@@ -1034,19 +1034,6 @@ class KeyboardLayoutHelper:
             return buf.value
         return None
 
-    def _read_clipboard_text(self):
-        CF_UNICODETEXT = 13
-        text = None
-        if user32.OpenClipboard(None):
-            h_data = user32.GetClipboardData(CF_UNICODETEXT)
-            if h_data:
-                ptr = kernel32.GlobalLock(h_data)
-                if ptr:
-                    text = ctypes.wstring_at(ptr)
-                    kernel32.GlobalUnlock(h_data)
-            user32.CloseClipboard()
-        return text
-
     def _write_clipboard_text(self, text):
         CF_UNICODETEXT = 13
         GMEM_MOVEABLE = 0x0002
@@ -1062,63 +1049,89 @@ class KeyboardLayoutHelper:
                     user32.SetClipboardData(CF_UNICODETEXT, h_mem)
                     user32.CloseClipboard()
 
-    def _restore_clipboard(self):
+    def _clear_clipboard(self):
+        if user32.OpenClipboard(None):
+            user32.EmptyClipboard()
+            user32.CloseClipboard()
+
+    def _flush_buffer(self):
         with self._lock:
-            if self._has_saved:
-                if self._saved_clipboard is not None:
-                    self._write_clipboard_text(self._saved_clipboard)
-                elif user32.OpenClipboard(None):
-                    user32.EmptyClipboard()
-                    user32.CloseClipboard()
-                self._saved_clipboard = None
-                self._has_saved = False
+            if not self._text_buffer:
+                return
+            full_text = "".join(self._text_buffer)
+            self._text_buffer.clear()
 
-    def _send_unicode_clean(self, char_str):
+        self._write_clipboard_text(full_text)
+        time.sleep(0.04)
+
+        shift_held = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
+        if shift_held:
+            user32.keybd_event(0x10, 0x2A, 0x0002, 0)
+
+        # Отправка всего накопленного текста разом (Left Alt + V)
+        user32.keybd_event(0xA4, 0x38, 0, 0)
+        user32.keybd_event(0x56, 0x2F, 0, 0)
+        time.sleep(0.015)
+        user32.keybd_event(0x56, 0x2F, 0x0002, 0)
+        user32.keybd_event(0xA4, 0x38, 0x0002, 0)
+
+        if shift_held:
+            user32.keybd_event(0x10, 0x2A, 0, 0)
+
+        # Небольшая пауза, чтобы scrcpy успел прочитать текст, после чего чистим буфер
+        time.sleep(0.15)
+        self._clear_clipboard()
+
+    def _queue_char(self, ch):
         with self._lock:
-            # Сбрасываем таймер восстановления, пока пользователь продолжает печатать
-            if self._restore_timer:
-                self._restore_timer.cancel()
-
-            # Сохраняем исходный буфер только перед первой буквой в серии ввода
-            if not self._has_saved:
-                self._saved_clipboard = self._read_clipboard_text()
-                self._has_saved = True
-
-            self._write_clipboard_text(char_str)
-            time.sleep(0.045)
-
-            shift_held = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
-            if shift_held:
-                user32.keybd_event(0x10, 0x2A, 0x0002, 0)
-
-            # Встроенная вставка scrcpy: Left Alt + V (не вызывает горячие клавиши в YouTube)
-            user32.keybd_event(0xA4, 0x38, 0, 0)
-            user32.keybd_event(0x56, 0x2F, 0, 0)
-            time.sleep(0.015)
-            user32.keybd_event(0x56, 0x2F, 0x0002, 0)
-            user32.keybd_event(0xA4, 0x38, 0x0002, 0)
-
-            if shift_held:
-                user32.keybd_event(0x10, 0x2A, 0, 0)
-
-            # Через 0.4 сек после остановки печати возвращаем исходный буфер обмена
-            self._restore_timer = threading.Timer(0.4, self._restore_clipboard)
-            self._restore_timer.daemon = True
-            self._restore_timer.start()
+            self._text_buffer.append(ch)
+            if self._flush_timer:
+                self._flush_timer.cancel()
+            self._flush_timer = threading.Timer(self._delay, self._flush_buffer)
+            self._flush_timer.daemon = True
+            self._flush_timer.start()
 
     def _low_level_proc(self, nCode, wParam, lParam):
         if nCode >= 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
             kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-            if not (kb.flags & 0x10) and not (user32.GetAsyncKeyState(0x11) & 0x8000) and not (user32.GetAsyncKeyState(0x12) & 0x8000):
+            if (
+                not (kb.flags & 0x10)
+                and not (user32.GetAsyncKeyState(0x11) & 0x8000)
+                and not (user32.GetAsyncKeyState(0x12) & 0x8000)
+            ):
                 if self._is_scrcpy_active():
+                    # Удаление последнего символа из памяти при нажатии Backspace
+                    if kb.vkCode == 0x08:
+                        with self._lock:
+                            if self._text_buffer:
+                                self._text_buffer.pop()
+                                if self._flush_timer:
+                                    self._flush_timer.cancel()
+                                if self._text_buffer:
+                                    self._flush_timer = threading.Timer(self._delay, self._flush_buffer)
+                                    self._flush_timer.daemon = True
+                                    self._flush_timer.start()
+                                return 1
+
+                    # Мгновенная отправка при нажатии Enter
+                    if kb.vkCode == 0x0D:
+                        with self._lock:
+                            has_text = bool(self._text_buffer)
+                            if self._flush_timer:
+                                self._flush_timer.cancel()
+                        if has_text:
+                            threading.Thread(target=self._flush_buffer, daemon=True).start()
+
                     ch = self._get_unicode_char(kb.vkCode, kb.scanCode)
-                    if ch and ord(ch[0]) > 127:
-                        threading.Thread(
-                            target=self._send_unicode_clean,
-                            args=(ch,),
-                            daemon=True,
-                        ).start()
-                        return 1
+                    if ch:
+                        is_non_ascii = ord(ch[0]) > 127
+                        with self._lock:
+                            has_buffer = bool(self._text_buffer)
+
+                        if is_non_ascii or (has_buffer and ch.isprintable()):
+                            self._queue_char(ch)
+                            return 1
+
         return user32.CallNextHookEx(self.hook, nCode, wParam, lParam)
 
 class ScrcpyTrayApp:
