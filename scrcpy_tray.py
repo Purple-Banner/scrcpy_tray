@@ -1700,19 +1700,18 @@ class ScrcpyTrayApp:
             self.console_visible = False
 
     def exit_app(self):
-        self.save_config()
-        self.color_mgr.cleanup()
-        if self.nid:
-            shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-        if hasattr(self, "kb_helper") and self.kb_helper._shell_proc:
-            try:
-                self.kb_helper._shell_proc.terminate()
-            except Exception:
-                pass
-
-        os._exit(0)
+        try:
+            self.save_config()
+            self.color_mgr.cleanup()
+            if self.nid:
+                shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
+            if self.process and self.process.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(self.process.pid)],
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+        finally:
+            os._exit(0)
 
     def _apply_menu_bg(self, hmenu, bg_brush):
         class MENUINFO(ctypes.Structure):
